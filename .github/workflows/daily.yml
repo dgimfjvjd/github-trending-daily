@@ -1,0 +1,67 @@
+name: GitHub 每日热门项目
+
+on:
+  schedule:
+    # 01:00 UTC = 09:00 Asia/Shanghai
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: github-trending-daily
+  cancel-in-progress: false
+
+jobs:
+  daily-report:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Markdown report
+        id: report
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -euo pipefail
+          python3 scripts/trending_report.py --output report.md
+          echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure daily-report label exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh label create "daily-report" \
+            --color "1f883d" \
+            --description "GitHub 每日热门项目自动简报" \
+            --force
+
+      - name: Publish report as a GitHub Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORT_DATE: ${{ steps.report.outputs.date }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          title="GitHub 每日热门 · ${REPORT_DATE}"
+          existing="$(gh issue list --state all --limit 100 --json number,title \
+            | jq -r --arg title "$title" 'first(.[] | select(.title == $title) | .number) // empty')"
+
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file report.md
+            echo "Updated existing issue #$existing: $title"
+          else
+            issue_url="$(gh issue create \
+              --title "$title" \
+              --body-file report.md \
+              --label "daily-report" \
+              --assignee "$REPO_OWNER")"
+            echo "Created issue: $issue_url"
+          fi
